@@ -1,0 +1,7 @@
+# 可再生的自测产物（运行 node tools/autotest.mjs 会重新生成）
+tools/screenshots/
+
+# 临时 / 系统文件
+*.log
+.DS_Store
+Thumbs.db
