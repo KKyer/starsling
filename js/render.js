@@ -399,6 +399,7 @@ const Art = {
       case 'heavy': return { hi: '#fff7e0', mid: '#ffb347', lo: '#b85f12', glow: '255,179,71', rim: 'rgba(110,55,8,0.6)' };
       case 'burst': return { hi: '#fff0fb', mid: '#ff7ad9', lo: '#a82a90', glow: '255,122,217', rim: 'rgba(110,18,92,0.55)' };
       case 'shard': return { hi: '#fff0fb', mid: '#ff9ae4', lo: '#b23a9a', glow: '255,154,228', rim: 'rgba(110,18,92,0.55)' };
+      case 'blast': return { hi: '#fff7e6', mid: '#ff8a3d', lo: '#c2281c', glow: '255,140,70', rim: 'rgba(110,25,8,0.6)' };
       default: return { hi: '#ffffff', mid: '#7df3ff', lo: '#1d86c4', glow: '125,243,255', rim: 'rgba(18,70,120,0.6)' };
     }
   },
@@ -455,6 +456,25 @@ const Art = {
       }
     } else if (type === 'star') {
       this.drawSparkle4(ctx, x, y, r * 0.62, t * 1.4, 'rgba(255,255,255,0.92)');
+    } else if (type === 'blast') {
+      // 爆破星弹：脉动尖刺环 + 明亮核心
+      const pulse = 0.5 + 0.5 * Math.sin(t * 9);
+      ctx.strokeStyle = 'rgba(255,236,190,' + (0.65 + 0.3 * pulse).toFixed(3) + ')';
+      ctx.lineWidth = Math.max(1.6, r * 0.12);
+      ctx.lineCap = 'round';
+      for (let i = 0; i < 8; i++) {
+        const a = t * 1.6 + i * TAU / 8;
+        const r0 = r * 0.72, r1 = r * (0.98 + 0.2 * pulse);
+        ctx.beginPath();
+        ctx.moveTo(x + Math.cos(a) * r0, y + Math.sin(a) * r0);
+        ctx.lineTo(x + Math.cos(a) * r1, y + Math.sin(a) * r1);
+        ctx.stroke();
+      }
+      ctx.fillStyle = 'rgba(255,250,235,' + (0.7 + 0.3 * pulse).toFixed(3) + ')';
+      ctx.beginPath(); ctx.arc(x, y, r * 0.3, 0, TAU); ctx.fill();
+      ctx.strokeStyle = 'rgba(150,30,10,0.5)';
+      ctx.lineWidth = Math.max(1.4, r * 0.1);
+      ctx.beginPath(); ctx.arc(x, y, r * 0.62, 0, TAU); ctx.stroke();
     } else {
       this.drawSparkle4(ctx, x, y, r * 0.55, t * 2.5, 'rgba(255,255,255,0.85)');
     }
@@ -466,7 +486,8 @@ const Art = {
   },
 
   // ================= 结构块 =================
-  drawBlock(ctx, b) {
+  drawBlock(ctx, b, t) {
+    t = t || 0;
     ctx.save();
     ctx.translate(b.x, b.y);
     if (b.angle) ctx.rotate(b.angle);
@@ -551,6 +572,51 @@ const Art = {
       if (!vertical) { ctx.moveTo(x + rad, y + 2.4); ctx.lineTo(x + w - rad, y + 2.4); }
       else { ctx.moveTo(x + 2.4, y + rad); ctx.lineTo(x + 2.4, y + h - rad); }
       ctx.stroke();
+    } else if (b.kind === 'bomb') {
+      // 炎晶桶：暗红桶身 + 脉动发光的炎晶核心 + 引信火花
+      const pulse = 0.7 + 0.3 * Math.sin(t * 7 + (b.seed % 100) * 0.06);
+      const R = Math.max(w, h) * 1.15;
+      const halo = ctx.createRadialGradient(0, 0, 2, 0, 0, R);
+      halo.addColorStop(0, 'rgba(255,140,60,' + (0.36 * pulse).toFixed(3) + ')');
+      halo.addColorStop(1, 'rgba(255,140,60,0)');
+      ctx.fillStyle = halo;
+      ctx.beginPath(); ctx.arc(0, 0, R, 0, TAU); ctx.fill();
+      const g = ctx.createLinearGradient(x, y, x + w, y + h);
+      g.addColorStop(0, '#70303f');
+      g.addColorStop(0.5, '#4a1c2c');
+      g.addColorStop(1, '#2c0f1d');
+      ctx.fillStyle = g;
+      rr(ctx, x, y, w, h, rad); ctx.fill();
+      ctx.strokeStyle = '#ff9a4d';
+      ctx.lineWidth = 2;
+      rr(ctx, x, y, w, h, rad); ctx.stroke();
+      ctx.fillStyle = 'rgba(18,7,16,0.55)';
+      rr(ctx, x + 2, y + h * 0.1, w - 4, Math.max(4, h * 0.09), 3); ctx.fill();
+      rr(ctx, x + 2, y + h * 0.81, w - 4, Math.max(4, h * 0.09), 3); ctx.fill();
+      // 中央炎晶（菱形）
+      const cs = Math.min(w, h) * 0.27;
+      ctx.save();
+      ctx.rotate(Math.PI / 4);
+      const eg = ctx.createLinearGradient(-cs, -cs, cs, cs);
+      eg.addColorStop(0, '#fff6d8');
+      eg.addColorStop(0.45, '#ffb347');
+      eg.addColorStop(1, '#ff4b2b');
+      ctx.fillStyle = eg;
+      rr(ctx, -cs, -cs, cs * 2, cs * 2, cs * 0.32); ctx.fill();
+      ctx.strokeStyle = 'rgba(255,240,210,0.85)';
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+      ctx.restore();
+      ctx.fillStyle = 'rgba(255,250,225,' + (0.45 + 0.55 * pulse).toFixed(3) + ')';
+      ctx.beginPath(); ctx.arc(0, 0, cs * 0.42, 0, TAU); ctx.fill();
+      // 引信火花
+      for (let k = 0; k < 3; k++) {
+        const a = t * 9 + k * 2.1 + (b.seed % 50) * 0.1;
+        const sx = Math.cos(a) * w * 0.24;
+        const sy = y - 4 - Math.abs(Math.sin(a * 1.3)) * 7;
+        ctx.fillStyle = 'rgba(255,224,130,' + (0.35 + 0.6 * (0.5 + 0.5 * Math.sin(a * 2))).toFixed(3) + ')';
+        ctx.beginPath(); ctx.arc(sx, sy, 2, 0, TAU); ctx.fill();
+      }
     } else {
       // 晶玻片
       rr(ctx, x, y, w, h, rad);
@@ -598,7 +664,9 @@ const Art = {
   drawCracks(ctx, b, w, h, dmg) {
     const count = dmg > 0.7 ? 3 : dmg > 0.45 ? 2 : 1;
     const rng = makeRng((b.seed ^ 0x9e3779b9) >>> 0);
-    ctx.strokeStyle = b.kind === 'glass' ? 'rgba(255,255,255,0.85)' : 'rgba(22,14,46,0.62)';
+    ctx.strokeStyle = b.kind === 'glass' ? 'rgba(255,255,255,0.85)'
+      : b.kind === 'bomb' ? 'rgba(255,245,218,0.9)'
+        : 'rgba(22,14,46,0.62)';
     ctx.lineWidth = 1.6;
     ctx.beginPath();
     for (let i = 0; i < count; i++) {
@@ -715,6 +783,108 @@ const Art = {
       ctx.fill();
     }
     ctx.restore();
+
+    // 护盾泡：先破盾，再伤晶核
+    if (t.maxShield > 0 && t.shield > 0) {
+      const ratio = t.shield / t.maxShield;
+      ctx.save();
+      ctx.translate(cx, cy);
+      ctx.rotate(time * 0.35 + t.phase);
+      const R = r + 11;
+      const hex = (rad) => {
+        ctx.beginPath();
+        for (let i = 0; i < 6; i++) {
+          const a = i * Math.PI / 3;
+          const X = Math.cos(a) * rad, Y = Math.sin(a) * rad;
+          if (i === 0) ctx.moveTo(X, Y); else ctx.lineTo(X, Y);
+        }
+        ctx.closePath();
+      };
+      hex(R);
+      const sg = ctx.createLinearGradient(-R, -R, R, R);
+      sg.addColorStop(0, 'rgba(170,245,255,' + (0.2 + 0.2 * ratio).toFixed(3) + ')');
+      sg.addColorStop(1, 'rgba(150,140,255,' + (0.14 + 0.16 * ratio).toFixed(3) + ')');
+      ctx.fillStyle = sg;
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(170,246,255,' + (0.42 + 0.48 * ratio).toFixed(3) + ')';
+      ctx.lineWidth = 2.6;
+      ctx.stroke();
+      hex(R - 5);
+      ctx.strokeStyle = 'rgba(205,250,255,' + (0.18 + 0.3 * ratio).toFixed(3) + ')';
+      ctx.lineWidth = 1.2;
+      ctx.stroke();
+      if (ratio < 0.6) {
+        ctx.strokeStyle = 'rgba(235,252,255,' + Math.min(0.95, 0.55 + (0.6 - ratio)).toFixed(3) + ')';
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        ctx.moveTo(-R * 0.5, -R * 0.35); ctx.lineTo(-R * 0.12, -R * 0.1);
+        ctx.lineTo(-R * 0.3, R * 0.25); ctx.lineTo(R * 0.05, R * 0.42);
+        ctx.moveTo(R * 0.45, -R * 0.4); ctx.lineTo(R * 0.15, -R * 0.05); ctx.lineTo(R * 0.4, R * 0.2);
+        ctx.stroke();
+      }
+      if (t.flash > 0) {
+        hex(R);
+        ctx.fillStyle = 'rgba(255,255,255,' + Math.min(0.6, t.flash * 0.6).toFixed(3) + ')';
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+  },
+
+  // ================= 风带区 =================
+  drawWindZones(ctx, winds, t) {
+    if (!winds || !winds.length) return;
+    for (const w of winds) {
+      const mag = Math.hypot(w.ax, w.ay);
+      if (mag < 1) continue;
+      const dx = w.ax / mag, dy = w.ay / mag;
+      const updraft = w.ay < -60;
+      const col = updraft ? '255,214,140' : '150,235,255';
+      const cx = w.x + w.w / 2, cy = w.y + w.h / 2;
+      const half = (w.w * Math.abs(dx) + w.h * Math.abs(dy)) / 2;
+      ctx.save();
+      const g = ctx.createLinearGradient(cx - dx * half, cy - dy * half, cx + dx * half, cy + dy * half);
+      g.addColorStop(0, 'rgba(' + col + ',0.015)');
+      g.addColorStop(0.55, 'rgba(' + col + ',0.085)');
+      g.addColorStop(1, 'rgba(' + col + ',0.025)');
+      rr(ctx, w.x, w.y, w.w, w.h, 28);
+      ctx.fillStyle = g;
+      ctx.fill();
+      ctx.setLineDash([10, 10]);
+      ctx.lineDashOffset = -t * 26;
+      ctx.strokeStyle = 'rgba(' + col + ',0.3)';
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+      ctx.setLineDash([]);
+      // 沿风向流动的风线 + 箭头
+      const rng = makeRng((w.x * 131 + w.y * 17 + w.w * 7 + w.h) >>> 0);
+      const n = Math.max(9, Math.floor((w.w * w.h) / 8500));
+      const travel = w.w * Math.abs(dx) + w.h * Math.abs(dy);
+      ctx.lineCap = 'round';
+      for (let i = 0; i < n; i++) {
+        const sx = w.x + w.w * rng();
+        const sy = w.y + w.h * rng();
+        const ph = rng(), spd = 0.22 + rng() * 0.3, len = 24 + rng() * 30;
+        const p = (t * spd + ph) % 1;
+        const off = (p - 0.5) * travel;
+        const x = sx + dx * off, y = sy + dy * off;
+        if (x < w.x + 4 || x > w.x + w.w - 4 || y < w.y + 4 || y > w.y + w.h - 4) continue;
+        const a = Math.sin(p * Math.PI) * 0.62;
+        ctx.strokeStyle = 'rgba(' + col + ',' + a.toFixed(3) + ')';
+        ctx.lineWidth = 2.4;
+        ctx.beginPath();
+        ctx.moveTo(x, y);
+        ctx.lineTo(x + dx * len, y + dy * len);
+        ctx.stroke();
+        const tx = x + dx * len, ty = y + dy * len;
+        ctx.beginPath();
+        ctx.moveTo(tx - dx * 9 - dy * 6, ty - dy * 9 + dx * 6);
+        ctx.lineTo(tx, ty);
+        ctx.lineTo(tx - dx * 9 + dy * 6, ty - dy * 9 - dx * 6);
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
   },
 
   /** 装饰/卡片用的小幽晶 */

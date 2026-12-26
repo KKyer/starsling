@@ -7,7 +7,7 @@
  * 避免自动测试依赖“毫米级”的临界射击。
  */
 function sigOfWorld(w) {
-  const ts = w.targets.map((t) => Math.round(t.hp / 8)).sort().join(',');
+  const ts = w.targets.map((t) => Math.round(t.hp / 8) + '.' + Math.round((t.shield || 0) / 8)).sort().join(',');
   const bs = w.blocks.map((b) => b.kind[0] + Math.round(b.x / 48) + ':' + Math.round(b.y / 48)).sort().join(',');
   return ts + '|' + bs + '|' + w.score;
 }
@@ -61,14 +61,23 @@ function solveAllLevels(World, LEVELS, CFG, opts) {
     return list;
   }
 
-  // 粗略预筛：纯抛物线是否靠近任何存活目标/结构，否则视为无效射击
+  // 粗略预筛：数值积分弹道（含风区）是否靠近任何存活目标/结构，否则视为无效射击
   function plausible(world, c) {
     const g = CFG.GRAVITY;
     const GY = CFG.GROUND_Y;
-    for (let i = 1; i <= 60; i++) {
-      const t = i * 0.045;
-      const x = SL.x + c.vx * t;
-      const y = SL.y + c.vy * t + 0.5 * g * t * t;
+    const winds = world.winds || [];
+    const dt = 0.04;
+    let x = SL.x, y = SL.y, vx = c.vx, vy = c.vy;
+    for (let i = 0; i < 60; i++) {
+      for (const w of winds) {
+        if (w.x <= x && x <= w.x + w.w && w.y <= y && y <= w.y + w.h) {
+          vx += w.ax * dt;
+          vy += w.ay * dt;
+        }
+      }
+      vy += g * dt;
+      x += vx * dt;
+      y += vy * dt;
       if (y > GY - 4 || x > CFG.W + 40) break;
       for (const t2 of world.targets) {
         const dx = x - t2.x, dy = y - t2.y;
@@ -95,7 +104,7 @@ function solveAllLevels(World, LEVELS, CFG, opts) {
       const next = [];
       for (const node of beam) {
         for (const c of cands) {
-          if (!plausible(node.world, c)) continue;
+          if (!opts.noPrefilter && !plausible(node.world, c)) continue;
           const w = runShot(node.world, type, c.vx, c.vy);
           sims++;
           if (w.remainingTargets() === 0) {
@@ -110,7 +119,7 @@ function solveAllLevels(World, LEVELS, CFG, opts) {
             continue; // 临界解不采用
           }
           let tDmg = 0, alive = 0;
-          for (const t of w.targets) { if (t.dead) continue; alive++; tDmg += (t.maxHp - t.hp); }
+          for (const t of w.targets) { if (t.dead) continue; alive++; tDmg += (t.maxHp - t.hp) + ((t.maxShield || 0) - (t.shield || 0)); }
           const val = -alive * 1e7 + w.score * 100 + tDmg * 25;
           next.push({ world: w, shots: node.shots.concat([c]), val, sig: sigOfWorld(w) });
         }

@@ -40,11 +40,15 @@ class World {
     this.score = 0;
     this.targetScore = 0;
     this.blockScore = 0;
+    this.comboBonus = 0;
+    this.combo = 0;
     this.nextId = 1;
     this.blocks = [];
     this.targets = [];
     this.rocks = [];
     this.projectiles = [];
+    this.winds = (level.winds || []).map((w) => ({ x: w.x, y: w.y, w: w.w, h: w.h, ax: w.ax || 0, ay: w.ay || 0 }));
+    this.pendingExplosions = [];
 
     for (const b of level.blocks) {
       const k = CFG.BLOCK_KINDS[b.kind];
@@ -53,6 +57,7 @@ class World {
         id, kind: b.kind, x: b.x, y: b.y, w: b.w, h: b.h,
         vx: 0, vy: 0, angle: 0, av: 0,
         hp: k.hp, maxHp: k.hp, mass: k.mass,
+        explosive: !!k.explosive,
         awake: false, sleepT: 0, flash: 0, dead: false,
         seed: (id * 2654435761) >>> 0,
       });
@@ -60,9 +65,11 @@ class World {
     for (const t of level.targets) {
       const T = CFG.TARGET;
       const id = this.nextId++;
+      const sh = t.shield || 0;
       this.targets.push({
         id, x: t.x, y: t.y, r: T.r,
         hp: T.hp, maxHp: T.hp, mass: T.mass,
+        shield: sh, maxShield: sh,
         vx: 0, vy: 0, awake: false, sleepT: 0, flash: 0, dead: false,
         phase: (id * 1.7) % 6.283,
       });
@@ -85,11 +92,15 @@ class World {
     w.score = this.score;
     w.targetScore = this.targetScore;
     w.blockScore = this.blockScore;
+    w.comboBonus = this.comboBonus;
+    w.combo = this.combo;
     w.nextId = this.nextId;
     w.blocks = this.blocks.map((b) => Object.assign({}, b));
     w.targets = this.targets.map((t) => Object.assign({}, t));
     w.rocks = this.rocks.map((r) => Object.assign({}, r));
     w.projectiles = this.projectiles.map((p) => Object.assign({}, p));
+    w.winds = this.winds.map((wd) => Object.assign({}, wd));
+    w.pendingExplosions = this.pendingExplosions.map((e) => Object.assign({}, e));
     return w;
   }
 
@@ -114,11 +125,122 @@ class World {
       type, x: CFG.SLING.x, y: CFG.SLING.y, vx, vy,
       r: P.r, mass: P.mass, dmg: P.dmg, rest: P.rest,
       split: !!P.split, splitDone: false,
+      blast: !!P.blast, detonate: false,
       life: 0, restT: 0, dead: false,
     };
+    this.combo = 0; // 新的一发：连击计数清零
     this.projectiles.push(p);
     this.emit('launch', p);
     return p;
+  }
+
+  /** 空中引爆：把仍在飞行的爆破星弹全部标记为立即引爆；返回是否命中目标 */
+  detonateAir() {
+    let any = false;
+    for (const p of this.projectiles) {
+      if (!p.dead && p.blast && !p.detonate) { p.detonate = true; any = true; }
+    }
+    return any;
+  }
+
+  /** 记录一次破坏并结算连击倍率，返回 { mult, total } */
+  award(base, kind) {
+    this.combo += 1;
+    const mult = Math.min(this.combo, CFG.PHYS.comboMax || 1);
+    const total = base * mult;
+    if (kind === 'target') this.targetScore += base;
+    else this.blockScore += base;
+    this.comboBonus += total - base;
+    this.score += total;
+    return { mult, total };
+  }
+
+  // ---------------- 爆炸 ----------------
+  queueExplosion(x, y, kind) {
+    const P = CFG.PHYS[kind] || CFG.PHYS.blast;
+    this.pendingExplosions.push({
+      x, y, kind,
+      radius: P.radius, dmgBlock: P.dmgBlock, dmgTarget: P.dmgTarget, power: P.power,
+    });
+  }
+
+  /** 爆破星弹触发爆炸（命中或空中引爆） */
+  detonateBlast(p) {
+    p.dead = true;
+    this.queueExplosion(p.x, p.y, 'blast');
+  }
+
+  processExplosions() {
+    let guard = 0;
+    while (this.pendingExplosions.length && guard < 32) {
+      const ex = this.pendingExplosions.shift();
+      guard++;
+      this.resolveExplosion(ex);
+    }
+    if (this.pendingExplosions.length) this.pendingExplosions.length = 0;
+  }
+
+  resolveExplosion(ex) {
+    const x = ex.x, y = ex.y, radius = ex.radius;
+    this.emit('explode', x, y, radius, ex.kind);
+    // 结构块
+    for (const b of this.blocks) {
+      if (b.dead) continue;
+      const px = clampNum(x, b.x - b.w / 2, b.x + b.w / 2);
+      const py = clampNum(y, b.y - b.h / 2, b.y + b.h / 2);
+      const f = 1 - Math.hypot(px - x, py - y) / radius;
+      if (f <= 0) continue;
+      let dirx = b.x - x, diry = b.y - y;
+      const dl = Math.hypot(dirx, diry);
+      if (dl < 1e-3) { dirx = 0; diry = -1; } else { dirx /= dl; diry /= dl; }
+      const dv = ex.power * f / (0.45 + 0.55 * b.mass);
+      if (!b.awake) this.wake(b, dirx * dv, diry * dv);
+      else { b.vx += dirx * dv; b.vy += diry * dv; b.sleepT = 0; }
+      b.av = clampNum(b.av + ((b.id * 29) % 11 - 5) * 0.22 * f, -3, 3);
+      this.damageBlock(b, ex.dmgBlock * f, px, py, 'explosion');
+    }
+    // 幽晶
+    for (const t of this.targets) {
+      if (t.dead) continue;
+      let dx = t.x - x, dy = t.y - y;
+      let d = Math.hypot(dx, dy);
+      const f = 1 - d / radius;
+      if (f <= 0) continue;
+      if (d < 1e-3) { dx = 0; dy = -1; d = 1; }
+      const nx = dx / d, ny = dy / d;
+      const dv = ex.power * f / (0.45 + 0.55 * t.mass);
+      t.vx += nx * dv;
+      t.vy += ny * dv - dv * 0.25;
+      t.sleepT = 0;
+      this.damageTarget(t, ex.dmgTarget * f, 'explosion');
+      if (!t.awake && !t.dead) this.wake(t);
+    }
+  }
+
+  /** 预测弹道（含风带加速度），供瞄准辅助线与调试使用 */
+  previewPath(vx, vy, opts) {
+    const pts = [];
+    const dt = 1 / 120;
+    const g = CFG.GRAVITY, GY = CFG.GROUND_Y;
+    const maxT = (opts && opts.maxT) || 2.4;
+    const every = (opts && opts.every) || 6;
+    let x = CFG.SLING.x, y = CFG.SLING.y, px = vx, py = vy;
+    let step = 0;
+    while (pts.length < 46 && step * dt < maxT) {
+      for (const w of this.winds) {
+        if (x >= w.x && x <= w.x + w.w && y >= w.y && y <= w.y + w.h) {
+          px += w.ax * dt; py += w.ay * dt;
+        }
+      }
+      py += g * dt;
+      x += px * dt; y += py * dt;
+      step++;
+      if (step % every === 0) {
+        pts.push({ x, y });
+        if (y > GY - 6 || x > CFG.W - 6 || x < -20) break;
+      }
+    }
+    return pts;
   }
 
   // ---------------- 主步进 ----------------
@@ -152,13 +274,30 @@ class World {
     if (this.projectiles.some((p) => p.dead)) this.projectiles = this.projectiles.filter((p) => !p.dead);
     if (this.blocks.some((b) => b.dead)) this.blocks = this.blocks.filter((b) => !b.dead);
     if (this.targets.some((t) => t.dead)) this.targets = this.targets.filter((t) => !t.dead);
+    // 5) 结算爆炸（可能连锁触发新的爆炸）
+    if (this.pendingExplosions.length) this.processExplosions();
+    if (this.blocks.some((b) => b.dead)) this.blocks = this.blocks.filter((b) => !b.dead);
+    if (this.targets.some((t) => t.dead)) this.targets = this.targets.filter((t) => !t.dead);
   }
 
   // ---------------- 弹丸 ----------------
   stepProjectile(p, dt, g) {
     const GY = CFG.GROUND_Y;
     p.life += dt;
+    // 爆破星弹：被玩家点击后空中引爆
+    if (p.blast && p.detonate) {
+      this.detonateBlast(p);
+      this.emit('detonate', p);
+      return;
+    }
     p.vy += g * dt;
+    // 风带区：对处于区域内的弹丸施加额外加速度
+    for (const w of this.winds) {
+      if (p.x >= w.x && p.x <= w.x + w.w && p.y >= w.y && p.y <= w.y + w.h) {
+        p.vx += w.ax * dt;
+        p.vy += w.ay * dt;
+      }
+    }
     const sp = Math.hypot(p.vx, p.vy);
     if (sp > CFG.PHYS.maxSpeed) { const k = CFG.PHYS.maxSpeed / sp; p.vx *= k; p.vy *= k; }
     p.x += p.vx * dt;
@@ -171,6 +310,7 @@ class World {
       p.y = GY - p.r;
       if (p.vy > 0) {
         const impact = p.vy;
+        if (p.blast) { this.detonateBlast(p); return; }
         if (p.split && !p.splitDone) {
           this.splitProjectile(p, 0, -1);
           return;
@@ -189,6 +329,7 @@ class World {
       const d = Math.hypot(dx, dy), minD = p.r + r.r;
       if (d >= minD) continue;
       const nx = d > 1e-6 ? dx / d : 0, ny = d > 1e-6 ? dy / d : -1;
+      if (p.blast) { this.detonateBlast(p); return; }
       if (p.split && !p.splitDone) { this.splitProjectile(p, nx, ny); return; }
       p.x = r.x + nx * minD; p.y = r.y + ny * minD;
       const vn = p.vx * nx + p.vy * ny;
@@ -224,6 +365,7 @@ class World {
 
   projHitBlock(p, b, hit) {
     const nx = hit.nx, ny = hit.ny;
+    if (p.blast) { this.detonateBlast(p); return; }
     if (p.split && !p.splitDone) {
       this.splitProjectile(p, nx, ny);
       return;
@@ -266,6 +408,7 @@ class World {
     let nx, ny;
     if (d < 1e-6) { nx = 1; ny = 0; d = 1e-6; } else { nx = dx / d; ny = dy / d; }
     const pen = minD - d;
+    if (p.blast) { this.detonateBlast(p); return; }
     if (p.split && !p.splitDone) { this.splitProjectile(p, nx, ny); return; }
 
     const kt = p.mass / (p.mass + t.mass);
@@ -673,17 +816,30 @@ class World {
       b.dead = true;
       b.hp = 0;
       const s = CFG.BLOCK_KINDS[b.kind].score;
-      this.score += s;
-      this.blockScore += s;
-      this.emit('blockDestroyed', b, s, cause);
+      const aw = this.award(s, 'block');
+      if (b.explosive) this.queueExplosion(b.x, b.y, 'bomb');
+      this.emit('blockDestroyed', b, aw.total, aw.mult, cause);
     }
   }
 
   damageTarget(t, dmg, cause) {
     if (t.dead) return;
     t.flash = 1;
-    t.hp -= dmg;
-    this.emit('targetHit', t, dmg, cause);
+    let remain = dmg;
+    // 护盾先吸收伤害，击穿后溢出部分才会伤到晶核
+    if (t.shield > 0) {
+      const absorbed = Math.min(t.shield, remain);
+      t.shield -= absorbed;
+      remain -= absorbed;
+      this.emit('shieldHit', t, absorbed, dmg);
+      if (t.shield <= 1e-6) {
+        t.shield = 0;
+        this.emit('shieldBreak', t);
+      }
+      if (remain <= 0.01) return;
+    }
+    t.hp -= remain;
+    this.emit('targetHit', t, remain, cause);
     if (t.hp <= 0) this.shatterTarget(t, cause);
   }
 
@@ -692,8 +848,7 @@ class World {
     t.dead = true;
     t.hp = 0;
     const s = CFG.TARGET.score;
-    this.score += s;
-    this.targetScore += s;
-    this.emit('targetDestroyed', t, s, cause);
+    const aw = this.award(s, 'target');
+    this.emit('targetDestroyed', t, aw.total, aw.mult, cause);
   }
 }

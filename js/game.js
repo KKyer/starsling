@@ -103,6 +103,7 @@
       this.add({ shape: 'ring', x, y, life: 0.34, size, rgb });
     }
     popup(text, x, y, color, size) {
+      if (this.popups.length > 14) this.popups.shift();
       this.popups.push({ text, x: Math.max(60, Math.min(W - 60, x)), y: Math.max(40, y), color, size, life: 0.95, maxLife: 0.95 });
     }
     update(dt) {
@@ -370,9 +371,13 @@
       sfx.play('tap', Math.min(1, impact / 800));
       addShake(Math.min(5, impact / 220));
     },
-    blockDestroyed(b, score) {
+    blockDestroyed(b, awarded, mult) {
       const cx = b.x, cy = b.y;
-      if (b.kind === 'glass') {
+      if (b.kind === 'bomb') {
+        // 炎晶桶：爆炸主体由 explode 事件负责，这里补充碎片与震动
+        fx.shards(cx, cy, '255,150,80', 10, 300, 11);
+        addShake(6);
+      } else if (b.kind === 'glass') {
         fx.shards(cx, cy, '160,245,255', 16, 360, 10);
         fx.ring(cx, cy, '160,245,255', 18);
         sfx.play('glass');
@@ -390,7 +395,11 @@
         sfx.play('wood');
         addShake(4);
       }
-      fx.popup('+' + score, cx, cy - 10, '#ffd98a', 22);
+      fx.popup('+' + awarded, cx, cy - 10, '#ffd98a', 22);
+      if (mult > 1) {
+        fx.popup('连击 ×' + mult, cx, cy - 38, '#7df3ff', 23);
+        sfx.play('combo', 0.75 + mult * 0.08);
+      }
     },
     projHitTarget(p, t, rel, cx, cy) {
       fx.sparks(cx, cy, '255,170,235', 10, 260);
@@ -398,7 +407,7 @@
       sfx.play('crystalHit', Math.min(1, 0.5 + rel / 900));
       addShake(Math.min(5, rel / 240));
     },
-    targetDestroyed(t, score) {
+    targetDestroyed(t, awarded, mult) {
       fx.shards(t.x, t.y, '255,120,220', 18, 420, 13);
       fx.shards(t.x, t.y, '255,220,250', 10, 360, 10);
       fx.sparks(t.x, t.y, '255,240,250', 12, 320);
@@ -406,7 +415,38 @@
       fx.ring(t.x, t.y, '255,255,255', 14);
       sfx.play('crystalBreak');
       addShake(8);
-      fx.popup('+' + score, t.x, t.y - 16, '#ff9ae6', 30);
+      fx.popup('+' + awarded, t.x, t.y - 16, '#ff9ae6', 30);
+      if (mult > 1) {
+        fx.popup('连击 ×' + mult, t.x, t.y - 52, '#7df3ff', 26);
+        sfx.play('combo', 0.75 + mult * 0.08);
+      }
+    },
+    explode(x, y, radius, kind) {
+      fx.ring(x, y, '255,190,90', radius * 0.22);
+      fx.ring(x, y, '255,244,210', radius * 0.12);
+      fx.sparks(x, y, '255,205,95', 18, 430);
+      fx.sparks(x, y, '255,120,55', 10, 300);
+      fx.dust(x, y, 7);
+      fx.shards(x, y, '255,150,70', 6, 300, 8);
+      addShake(12);
+      sfx.play('boom', 0.95);
+    },
+    detonate(p) {
+      sfx.play('detonate', 0.9);
+      fx.ring(p.x, p.y, '255,232,170', 22);
+    },
+    shieldHit(t, absorbed, dmg) {
+      fx.sparks(t.x, t.y - 4, '150,235,255', 8, 200);
+      fx.ring(t.x, t.y, '150,235,255', 12);
+      sfx.play('shieldHit', 0.9);
+      addShake(2);
+    },
+    shieldBreak(t) {
+      fx.shards(t.x, t.y, '150,235,255', 14, 340, 9);
+      fx.ring(t.x, t.y, '190,245,255', 24);
+      sfx.play('shieldBreak', 0.95);
+      fx.popup('护盾破碎', t.x, t.y - 36, '#9df6ff', 20);
+      addShake(4);
     },
     split(p) {
       sfx.play('split', 0.9);
@@ -522,7 +562,7 @@
     saveProgress();
     game.clearInfo = {
       levelIndex: game.levelIndex,
-      targetScore: w.targetScore, blockScore: w.blockScore,
+      targetScore: w.targetScore, blockScore: w.blockScore, comboBonus: w.comboBonus,
       targetsKilled: lv.targets.length,
       ammoLeft, ammoBonus, total, stars,
       best: progress.best[game.levelIndex], isNewBest,
@@ -592,6 +632,8 @@
     game.pointer.x = pos.x; game.pointer.y = pos.y; game.pointer.inside = true;
     sfx.unlock();
     if (handleUIClick()) return;
+    // 飞行中点击鼠标：空中引爆爆破星弹（纯鼠标技能）
+    if (game.state === 'playing' && game.sub === 'flying' && game.world && game.world.detonateAir()) return;
     if (game.state === 'playing' && game.sub === 'aiming' && game.ammo.length > 0 && canGrab(pos.x, pos.y)) {
       const c = clampPull(pos.x, pos.y);
       aim.x = c.x; aim.y = c.y;
@@ -657,6 +699,7 @@
     if (want === 'default' && game.state === 'playing') {
       if (aim.dragging) want = 'grabbing';
       else if (game.sub === 'aiming' && ptr.inside && canGrab(ptr.x, ptr.y)) want = 'grab';
+      else if (game.sub === 'flying' && game.world && game.world.projectiles.some((p) => p.blast && !p.dead)) want = 'crosshair';
     }
     if (canvas.style.cursor !== want) canvas.style.cursor = want;
   }
@@ -741,7 +784,10 @@
     }
 
     if (game.world) {
-      for (const p of game.world.projectiles) Art.drawProjectile(ctx, p.x, p.y, p.type, t);
+      for (const p of game.world.projectiles) {
+        Art.drawProjectile(ctx, p.x, p.y, p.type, t);
+        if (p.blast && !p.dead) drawBlastHint(p, t);
+      }
     }
 
     if (loaded) {
@@ -773,18 +819,15 @@
 
   function drawAimAssist(t) {
     const S = CFG.SLING;
-    const type = game.ammo[0];
     const pullX = aim.x - S.x, pullY = aim.y - S.y;
     const vx = -pullX * S.power, vy = -pullY * S.power;
     const ratio = Math.min(1, Math.hypot(pullX, pullY) / S.maxPull);
-    const g = CFG.GRAVITY, R = CFG.PROJ_TYPES[type].r;
-    // 预测抛物线点
-    for (let i = 1; i <= 28; i++) {
-      const tt = i * 0.052;
-      const x = S.x + vx * tt, y = S.y + vy * tt + 0.5 * g * tt * tt;
-      if (x > W - 6 || y > GY - R * 0.35 || x < -20) break;
+    // 预测抛物点（由物理世界计算，自动计入风带加速度）
+    const pts = game.world.previewPath(vx, vy);
+    for (let i = 0; i < pts.length; i++) {
       const k = 1 - i / 31;
       const rad = 5.4 * k + 1.4;
+      const x = pts[i].x, y = pts[i].y;
       ctx.fillStyle = 'rgba(150,245,255,' + (0.14 * k + 0.04).toFixed(3) + ')';
       ctx.beginPath(); ctx.arc(x, y, rad + 3.6, 0, TAU); ctx.fill();
       ctx.fillStyle = 'rgba(228,252,255,' + (0.85 * k).toFixed(3) + ')';
@@ -818,6 +861,35 @@
     ctx.strokeStyle = 'rgba(10,8,34,0.6)'; ctx.lineWidth = 2; ctx.stroke();
   }
 
+  /** 爆破星弹飞行中：跟随弹丸的“点击鼠标引爆！”提示 */
+  function drawBlastHint(p, t) {
+    const pulse = 0.75 + 0.25 * Math.sin(t * 9);
+    const label = '点击鼠标引爆！';
+    ctx.save();
+    ctx.font = fontStr(800, 17);
+    const tw = ctx.measureText(label).width;
+    const bw = tw + 30, bh = 34;
+    const bx = Math.max(12, Math.min(W - bw - 12, p.x - bw / 2));
+    const by = Math.max(124, p.y - 68);
+    const tailX = Math.max(bx + 16, Math.min(bx + bw - 16, p.x));
+    ctx.beginPath();
+    ctx.moveTo(tailX - 7, by + bh - 1);
+    ctx.lineTo(p.x, by + bh + 12);
+    ctx.lineTo(tailX + 7, by + bh - 1);
+    ctx.closePath();
+    ctx.fillStyle = 'rgba(42,14,10,0.82)';
+    ctx.fill();
+    rr(ctx, bx, by, bw, bh, 17);
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(255,170,90,' + (0.45 + 0.45 * pulse).toFixed(3) + ')';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+    strokeText(ctx, label, bx + bw / 2, by + bh / 2 + 1, {
+      weight: 800, size: 17, align: 'center', baseline: 'middle', color: '#ffd166',
+    });
+    ctx.restore();
+  }
+
   function drawHintBubble(t) {
     const S = CFG.SLING;
     const pulse = 0.75 + 0.25 * Math.sin(t * 3);
@@ -841,8 +913,9 @@
   function drawWorldLayer(t) {
     const w = game.world;
     if (!w) return;
+    Art.drawWindZones(ctx, w.winds, t);
     for (const r of w.rocks) Art.drawRock(ctx, r);
-    for (const b of w.blocks) Art.drawBlock(ctx, b);
+    for (const b of w.blocks) Art.drawBlock(ctx, b, t);
     for (const tg of w.targets) Art.drawTarget(ctx, tg, t);
     drawSlingAndShot(t);
     Art.drawEffects(ctx, fx);
@@ -858,19 +931,25 @@
     ctx.strokeStyle = 'rgba(255,255,255,0.1)'; ctx.lineWidth = 1.5; ctx.stroke();
     strokeText(ctx, '第 ' + (game.levelIndex + 1) + ' 关 · 共 ' + LEVELS.length + ' 关', 42, 39, { weight: 700, size: 14, color: '#ffcf7a' });
     strokeText(ctx, lv.name, 42, 68, { weight: 800, size: 25, color: '#ffffff' });
-    for (let i = 0; i < game.totalAmmo; i++) {
-      const cx = 306 + i * 31, cy = 55;
+    // 弹药图标（数量多时自动压缩间距与尺寸）
+    const totalAmmo = game.totalAmmo;
+    const areaX0 = 290, areaX1 = 488;
+    const step = Math.min(31, (areaX1 - areaX0) / Math.max(1, totalAmmo));
+    const startX = areaX0 + (areaX1 - areaX0 - step * totalAmmo) / 2 + step / 2;
+    const iconScale = totalAmmo > 6 ? 0.5 : 0.6;
+    for (let i = 0; i < totalAmmo; i++) {
+      const cx = startX + i * step, cy = 55;
       const remain = i < game.ammo.length;
       if (remain) {
         if (i === 0 && playing && game.sub === 'aiming') {
           ctx.strokeStyle = 'rgba(125,243,255,0.85)';
           ctx.lineWidth = 2;
-          ctx.beginPath(); ctx.arc(cx, cy, 15, 0, TAU); ctx.stroke();
+          ctx.beginPath(); ctx.arc(cx, cy, 15 * (iconScale / 0.6), 0, TAU); ctx.stroke();
         }
-        Art.drawProjectile(ctx, cx, cy, game.ammo[i], t, 0.6);
+        Art.drawProjectile(ctx, cx, cy, game.ammo[i], t, iconScale);
       } else {
         ctx.fillStyle = 'rgba(255,255,255,0.1)';
-        ctx.beginPath(); ctx.arc(cx, cy, 9, 0, TAU); ctx.fill();
+        ctx.beginPath(); ctx.arc(cx, cy, 9 * (iconScale / 0.6), 0, TAU); ctx.fill();
         ctx.strokeStyle = 'rgba(255,255,255,0.16)'; ctx.lineWidth = 1.5; ctx.stroke();
       }
     }
@@ -1006,41 +1085,49 @@
 
   function drawSelect(t) {
     const vg = ctx.createLinearGradient(0, 0, 0, H);
-    vg.addColorStop(0, 'rgba(8,6,28,0.74)');
-    vg.addColorStop(1, 'rgba(8,6,28,0.6)');
+    vg.addColorStop(0, 'rgba(8,6,28,0.78)');
+    vg.addColorStop(1, 'rgba(8,6,28,0.64)');
     ctx.fillStyle = vg;
     ctx.fillRect(0, 0, W, H);
 
-    let totalStars = 0;
-    for (let i = 0; i < LEVELS.length; i++) totalStars += progress.stars[i] || 0;
-
-    spacedText('选择关卡', 640, 76, 8, { weight: 900, size: 46, color: '#ffffff', stroke: 'rgba(14,8,44,0.85)', strokeWidth: 9 });
-    strokeText(ctx, '已获得 ★ ' + totalStars + ' / ' + LEVELS.length * 3 + '　·　少用弹药可获得更多星星', 640, 124, { weight: 600, size: 16, align: 'center', color: 'rgba(255,240,210,0.82)' });
-
     const n = LEVELS.length;
-    const cw = 252, ch = 336, gap = 26;
-    const total = n * cw + (n - 1) * gap;
-    const x0 = (W - total) / 2, y0 = 158;
+    let totalStars = 0;
+    for (let i = 0; i < n; i++) totalStars += progress.stars[i] || 0;
+
+    spacedText('选择关卡', 640, 58, 8, { weight: 900, size: 42, color: '#ffffff', stroke: 'rgba(14,8,44,0.85)', strokeWidth: 9 });
+    strokeText(ctx, '已获得 ★ ' + totalStars + ' / ' + n * 3 + '　·　少用弹药可获得更多星星', 640, 100, { weight: 600, size: 15, align: 'center', color: 'rgba(255,240,210,0.82)' });
+
+    // 自适应网格：≤5 关单行大卡；6~10 关 5 列两行；11+ 关 6 列两行
+    const cols = n <= 5 ? n : (n <= 10 ? 5 : 6);
+    const rows = Math.ceil(n / cols);
+    const gapX = cols === 6 ? 14 : 18, gapY = 16;
+    const gridW = 1152;
+    const cw = Math.floor((gridW - (cols - 1) * gapX) / cols);
+    const ch = rows === 1 ? 330 : 232;
+    const x0 = (W - (cols * cw + (cols - 1) * gapX)) / 2;
+    const y0 = rows === 1 ? 146 : 128;
+    const compact = ch < 300;
 
     for (let i = 0; i < n; i++) {
       const lv = LEVELS[i];
       const locked = i >= progress.unlocked;
       const earned = progress.stars[i] || 0;
       const best = progress.best[i] || 0;
-      const x = x0 + i * (cw + gap);
+      const x = x0 + (i % cols) * (cw + gapX);
+      const yBase = y0 + Math.floor(i / cols) * (ch + gapY);
       const id = 'card-' + i;
-      const st = uiRegister(id, x, y0 - 8, cw, ch + 8, () => startLevel(i), { disabled: locked });
+      const st = uiRegister(id, x, yBase - 8, cw, ch + 8, () => startLevel(i), { disabled: locked });
       const dx = Math.sin(game.time * 55) * 7 * st.shake;
       const dy = -8 * st.hover;
-      const cx = x + dx, cy = y0 + dy;
+      const cx = x + dx, cy = yBase + dy;
 
       // 卡片投影与底
       ctx.fillStyle = 'rgba(4,3,16,0.45)';
-      rr(ctx, cx, cy + 10, cw, ch, 26); ctx.fill();
+      rr(ctx, cx, cy + 8, cw, ch, 22); ctx.fill();
       const g = ctx.createLinearGradient(0, cy, 0, cy + ch);
       if (locked) { g.addColorStop(0, 'rgba(30,24,70,0.86)'); g.addColorStop(1, 'rgba(18,13,50,0.92)'); }
       else { g.addColorStop(0, 'rgba(52,38,122,0.92)'); g.addColorStop(1, 'rgba(22,16,62,0.94)'); }
-      rr(ctx, cx, cy, cw, ch, 26);
+      rr(ctx, cx, cy, cw, ch, 22);
       ctx.fillStyle = g; ctx.fill();
       ctx.strokeStyle = locked ? 'rgba(255,255,255,0.08)'
         : (st.hover > 0.03 ? 'rgba(125,243,255,' + (0.3 + 0.55 * st.hover).toFixed(3) + ')' : 'rgba(255,255,255,0.16)');
@@ -1048,43 +1135,49 @@
       ctx.stroke();
 
       // 序号与状态
-      strokeText(ctx, '第 ' + (i + 1) + ' 关', cx + 24, cy + 34, { weight: 700, size: 14, color: locked ? 'rgba(255,255,255,0.4)' : '#ffcf7a' });
-      strokeText(ctx, '0' + (i + 1), cx + 22, cy + 74, { weight: 900, size: 44, color: locked ? 'rgba(255,255,255,0.35)' : 'rgba(255,255,255,0.95)' });
-      // 状态标签
+      strokeText(ctx, '第 ' + (i + 1) + ' 关', cx + 16, cy + ch * 0.115, { weight: 700, size: compact ? 12 : 14, color: locked ? 'rgba(255,255,255,0.4)' : '#ffcf7a' });
+      strokeText(ctx, (i + 1 < 10 ? '0' : '') + (i + 1), cx + 14, cy + ch * 0.25, { weight: 900, size: compact ? 32 : 44, color: locked ? 'rgba(255,255,255,0.35)' : 'rgba(255,255,255,0.95)' });
       const tag = locked ? '未解锁' : (earned > 0 ? '已通关' : '待挑战');
-      ctx.font = fontStr(700, 13);
-      const tw = ctx.measureText(tag).width + 22;
-      rr(ctx, cx + cw - 20 - tw, cy + 22, tw, 26, 13);
+      ctx.font = fontStr(700, compact ? 12 : 13);
+      const tw = ctx.measureText(tag).width + (compact ? 16 : 22);
+      const tagH = compact ? 22 : 26;
+      const tagY = cy + (compact ? 12 : 20);
+      rr(ctx, cx + cw - 12 - tw, tagY, tw, tagH, tagH / 2);
       ctx.fillStyle = locked ? 'rgba(255,255,255,0.08)' : (earned > 0 ? 'rgba(255,209,102,0.2)' : 'rgba(125,243,255,0.16)');
       ctx.fill();
-      strokeText(ctx, tag, cx + cw - 20 - tw / 2, cy + 36, { weight: 700, size: 13, align: 'center', color: locked ? 'rgba(255,255,255,0.5)' : (earned > 0 ? '#ffd166' : '#9df6ff') });
+      strokeText(ctx, tag, cx + cw - 12 - tw / 2, tagY + tagH / 2 + 1, { weight: 700, size: compact ? 12 : 13, align: 'center', color: locked ? 'rgba(255,255,255,0.5)' : (earned > 0 ? '#ffd166' : '#9df6ff') });
 
-      // 中部小插画：弹丸抛物弧线 + 幽晶
-      const ax = cx + 34, ay = cy + 170;
+      // 中部小插画：弹丸沿弧线飞向幽晶
+      const A0 = { x: cx + cw * 0.14, y: cy + ch * 0.55 };
+      const E0 = { x: cx + cw * 0.74, y: cy + ch * 0.45 + Math.sin(t * 1.8 + i) * 3 };
+      const C0 = { x: (A0.x + E0.x) / 2, y: Math.min(A0.y, E0.y) - ch * 0.2 };
       for (let k = 1; k <= 5; k++) {
-        const tt = k * 0.16;
-        const px = ax + 300 * tt, py = ay - 190 * tt + 260 * tt * tt;
-        ctx.fillStyle = 'rgba(190,250,255,' + (0.75 - k * 0.1).toFixed(3) + ')';
-        ctx.beginPath(); ctx.arc(px, py, 4.2 - k * 0.45, 0, TAU); ctx.fill();
+        const tt = k / 6, u = 1 - tt;
+        const px = u * u * A0.x + 2 * u * tt * C0.x + tt * tt * E0.x;
+        const py = u * u * A0.y + 2 * u * tt * C0.y + tt * tt * E0.y;
+        ctx.fillStyle = 'rgba(190,250,255,' + (0.8 - k * 0.1).toFixed(3) + ')';
+        ctx.beginPath(); ctx.arc(px, py, Math.max(2, (compact ? 3.4 : 4.4) - k * 0.4), 0, TAU); ctx.fill();
       }
       if (locked) {
-        drawLock(cx + cw / 2, cy + 142, 26);
+        drawLock(cx + cw * 0.6, cy + ch * 0.47, compact ? 17 : 26);
       } else {
-        Art.drawProjectile(ctx, ax, ay, 'star', t, 0.7);
-        Art.drawMiniCrystal(ctx, cx + 186, cy + 148 + Math.sin(t * 1.8 + i) * 3, 22, t, false);
+        Art.drawProjectile(ctx, A0.x, A0.y, 'star', t, compact ? 0.55 : 0.7);
+        Art.drawMiniCrystal(ctx, E0.x, E0.y, ch * 0.086, t, false);
       }
 
       // 关卡名 / 星星 / 最佳成绩
-      strokeText(ctx, lv.name, cx + cw / 2, cy + 232, { weight: 800, size: 25, align: 'center', color: locked ? 'rgba(255,255,255,0.45)' : '#ffffff' });
+      strokeText(ctx, lv.name, cx + cw / 2, cy + ch * 0.69, { weight: 800, size: compact ? 21 : 25, align: 'center', color: locked ? 'rgba(255,255,255,0.45)' : '#ffffff' });
+      const starR = compact ? 13.5 : 19;
+      const starGap = starR * 2.45;
       for (let k = 0; k < 3; k++) {
-        Art.drawStar(ctx, cx + cw / 2 + (k - 1) * 46, cy + 278, 19, k < earned ? 1 : 0, 0);
+        Art.drawStar(ctx, cx + cw / 2 + (k - 1) * starGap, cy + ch * 0.832, starR, k < earned ? 1 : 0, 0);
       }
       const foot = locked ? '通关上一关后解锁' : (best > 0 ? '最佳 ' + best : '尚未通关');
-      strokeText(ctx, foot, cx + cw / 2, cy + 314, { weight: 600, size: 14, align: 'center', color: 'rgba(255,255,255,0.62)' });
+      strokeText(ctx, foot, cx + cw / 2, cy + ch * 0.94, { weight: 600, size: compact ? 12 : 14, align: 'center', color: 'rgba(255,255,255,0.62)' });
     }
 
-    uiButton('select-back', 48, 640, 150, 52, '返回', gotoMenu, { icon: 'back', fontSize: 20 });
-    uiButton('select-reset', W - 48 - 220, 640, 220, 52, confirmResetT > 0 ? '再点一次确认重置' : '重置进度', resetProgress, { fontSize: 17 });
+    uiButton('select-back', 48, 642, 150, 50, '返回', gotoMenu, { icon: 'back', fontSize: 20 });
+    uiButton('select-reset', W - 48 - 220, 642, 220, 50, confirmResetT > 0 ? '再点一次确认重置' : '重置进度', resetProgress, { fontSize: 17 });
   }
 
   // ---------------- 过关结算 ----------------
@@ -1095,7 +1188,7 @@
     ctx.fillStyle = 'rgba(6,5,22,' + (0.62 * ease).toFixed(3) + ')';
     ctx.fillRect(0, 0, W, H);
 
-    const pw = 600, ph = 524, cx = 640, cy = 356;
+    const pw = 600, ph = 556, cx = 640, cy = 356;
     ctx.save();
     ctx.globalAlpha = ease;
     ctx.translate(cx, cy + (1 - ease) * 26);
@@ -1125,20 +1218,20 @@
     ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
     ctx.lineJoin = 'round';
     ctx.lineWidth = 9; ctx.strokeStyle = 'rgba(16,8,46,0.85)';
-    ctx.strokeText(info.isLast ? '全部通关！' : '过关！', cx, py + 58);
-    const tg = ctx.createLinearGradient(0, py + 30, 0, py + 86);
+    ctx.strokeText(info.isLast ? '全部通关！' : '过关！', cx, py + 54);
+    const tg = ctx.createLinearGradient(0, py + 26, 0, py + 82);
     tg.addColorStop(0, '#ffffff'); tg.addColorStop(0.5, '#ffe2a8'); tg.addColorStop(1, '#ffb0dd');
     ctx.fillStyle = tg;
-    ctx.fillText(info.isLast ? '全部通关！' : '过关！', cx, py + 58);
+    ctx.fillText(info.isLast ? '全部通关！' : '过关！', cx, py + 54);
     ctx.restore();
     if (info.isLast) {
-      strokeText(ctx, '你击碎了碎晶谷的全部幽晶！', cx, py + 96, { weight: 700, size: 16, align: 'center', color: '#9df6ff' });
+      strokeText(ctx, '你击碎了碎晶谷的全部幽晶！', cx, py + 92, { weight: 700, size: 16, align: 'center', color: '#9df6ff' });
     }
 
     // 星星
     for (let i = 0; i < 3; i++) {
       const earned = i < info.stars;
-      const sx = cx + (i - 1) * 94, sy = py + 148;
+      const sx = cx + (i - 1) * 94, sy = py + 146;
       if (earned) {
         const pop = clamp01((game.modalT - (0.35 + i * 0.24)) / 0.32);
         const sc = pop <= 0 ? 0.01 : (0.4 + 0.6 * pop + 0.22 * Math.sin(pop * Math.PI));
@@ -1156,25 +1249,29 @@
         Art.drawStar(ctx, sx, sy, 32, 0, 0);
       }
     }
-    strokeText(ctx, '少用弹药得更多 ★：剩余 ≥' + info.cuts[0] + ' 发 +1★，≥' + info.cuts[1] + ' 发 +1★', cx, py + 200, { weight: 600, size: 14, align: 'center', color: 'rgba(255,255,255,0.55)' });
+    strokeText(ctx, '少用弹药得更多 ★：剩余 ≥' + info.cuts[0] + ' 发 +1★，≥' + info.cuts[1] + ' 发 +1★', cx, py + 196, { weight: 600, size: 14, align: 'center', color: 'rgba(255,255,255,0.55)' });
 
     // 分数明细
     const rows = [
       ['幽晶 × ' + info.targetsKilled, '+' + info.targetScore],
       ['击碎结构', '+' + info.blockScore],
+      ['连击奖励', '+' + (info.comboBonus || 0)],
       ['剩余弹药 ' + info.ammoLeft + ' × 200', '+' + info.ammoBonus],
     ];
-    const rowY = py + 236, lx = px + 72, rx = px + pw - 72;
+    const rowY = py + 226, lx = px + 72, rx = px + pw - 72;
     for (let i = 0; i < rows.length; i++) {
-      const yy = rowY + i * 32;
+      const yy = rowY + i * 30;
       strokeText(ctx, rows[i][0], lx, yy, { weight: 600, size: 18, color: 'rgba(255,255,255,0.85)' });
-      strokeText(ctx, rows[i][1], rx, yy, { weight: 800, size: 20, align: 'right', color: '#ffe9a8' });
+      strokeText(ctx, rows[i][1], rx, yy, {
+        weight: 800, size: 20, align: 'right',
+        color: i === 2 && (info.comboBonus || 0) > 0 ? '#7df3ff' : '#ffe9a8',
+      });
     }
     ctx.fillStyle = 'rgba(255,255,255,0.14)';
-    ctx.fillRect(lx, rowY + 82, rx - lx, 1.5);
-    strokeText(ctx, '总分', lx, rowY + 114, { weight: 800, size: 22, color: '#ffffff' });
-    strokeText(ctx, String(info.total), rx, rowY + 114, { weight: 900, size: 36, align: 'right', color: '#ffd166' });
-    strokeText(ctx, '最佳纪录 ' + info.best + (info.isNewBest ? '　·　新纪录！' : ''), cx, rowY + 152, {
+    ctx.fillRect(lx, rowY + 116, rx - lx, 1.5);
+    strokeText(ctx, '总分', lx, rowY + 148, { weight: 800, size: 22, color: '#ffffff' });
+    strokeText(ctx, String(info.total), rx, rowY + 148, { weight: 900, size: 36, align: 'right', color: '#ffd166' });
+    strokeText(ctx, '最佳纪录 ' + info.best + (info.isNewBest ? '　·　新纪录！' : ''), cx, rowY + 186, {
       weight: 700, size: 15, align: 'center', color: info.isNewBest ? '#7df3ff' : 'rgba(255,255,255,0.6)',
     });
 

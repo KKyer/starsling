@@ -163,6 +163,34 @@ class SFX {
           this.tone({ freq: f, endFreq: f * 0.96, dur: 0.24, type: 'triangle', vol: 0.18 * v, delay: i * 0.17 });
         });
         break;
+      case 'boom':
+        this.tone({ freq: 130, endFreq: 32, dur: 0.5, type: 'sine', vol: 0.5 * v });
+        this.noise({ dur: 0.5, vol: 0.45 * v, filter: 'lowpass', freq: 900, freqEnd: 120 });
+        this.noise({ dur: 0.18, vol: 0.2 * v, filter: 'bandpass', freq: 2200, freqEnd: 400 });
+        break;
+      case 'detonate':
+        this.tone({ freq: 1400, endFreq: 600, dur: 0.04, type: 'square', vol: 0.12 * v });
+        this.noise({ dur: 0.05, vol: 0.15 * v, filter: 'highpass', freq: 3000 });
+        this.tone({ freq: 120, endFreq: 40, dur: 0.35, type: 'sine', vol: 0.4 * v, delay: 0.02 });
+        this.noise({ dur: 0.35, vol: 0.3 * v, filter: 'lowpass', freq: 700, freqEnd: 150, delay: 0.02 });
+        break;
+      case 'shieldHit':
+        this.tone({ freq: 980, endFreq: 900, dur: 0.09, type: 'sine', vol: 0.18 * v });
+        this.tone({ freq: 1470, dur: 0.07, type: 'triangle', vol: 0.09 * v });
+        this.noise({ dur: 0.06, vol: 0.1 * v, filter: 'bandpass', freq: 2600, q: 3 });
+        break;
+      case 'shieldBreak':
+        this.noise({ dur: 0.26, vol: 0.28 * v, filter: 'highpass', freq: 3200 });
+        [1320, 1760, 2340, 2960].forEach((f, i) => {
+          this.tone({ freq: f, dur: 0.12, type: i % 2 ? 'sine' : 'triangle', vol: 0.12 * v, delay: i * 0.03 });
+        });
+        this.tone({ freq: 320, endFreq: 140, dur: 0.1, type: 'sine', vol: 0.2 * v });
+        break;
+      case 'combo':
+        this.tone({ freq: 880, endFreq: 1100, dur: 0.07, type: 'triangle', vol: 0.18 * v });
+        this.tone({ freq: 1320, endFreq: 1560, dur: 0.09, type: 'triangle', vol: 0.18 * v, delay: 0.06 });
+        this.noise({ dur: 0.06, vol: 0.08 * v, filter: 'highpass', freq: 5000 });
+        break;
       default:
         break;
     }
