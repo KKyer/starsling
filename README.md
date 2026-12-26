@@ -143,6 +143,20 @@ node tools/autotest.mjs
 
 最近一次运行结果：**62 / 62 项通过，0 失败**（截图见 `tools/screenshots/`）。
 
+## 版本管理与发布流程
+
+- **GitHub 仓库**：<https://github.com/KKyer/starsling>
+- **正式迭代流程**：
+  1. 改动源码；
+  2. 更新 `CHANGELOG.md`（在顶部追加新版本条目）；
+  3. `git commit` 提交改动；
+  4. 打附注标签：`git tag -a vX.Y.Z -m "星弹弓·碎晶谷 / StarSling vX.Y.Z — …"`；
+  5. `git push --follow-tags` 推送分支与标签；
+  6. 打分享 zip 到工作区 `dist/StarSling-vX.Y.Z.zip`（顶层单文件夹，仅含 `index.html`、`style.css`、`js/`、`README.md`）；
+  7. 在 GitHub 网页 **Releases** 中基于该标签发布 Release，并上传对应的 zip 附件。
+- **在线试玩（可选）**：在仓库 Settings → Pages 选择部署 `main` 分支根目录后，在线地址为 <https://kkyer.github.io/starsling/>。
+- 每个正式版本的 Git 标签、`CHANGELOG.md` 条目与 `dist/StarSling-vX.Y.Z.zip` 一一对应（当前首个正式版本为 `v1.0.0`）。
+
 ## 已知限制
 
 - 物理为“轻量街机”模型：结构不旋转碰撞（旋转仅作视觉表现）、不做真实刚体堆叠；极端情况下（例如幽晶恰好卡在两根柱子之间）会缓慢滑落而非完全符合现实。
